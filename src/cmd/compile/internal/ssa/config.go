@@ -13,6 +13,8 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 	"cmd/internal/src"
+	"math"
+	"sync"
 )
 
 type (
@@ -62,8 +64,12 @@ type Config struct {
 	HaveBswap16    bool      // architecture implements Bswap16
 	HaveCondSelect bool      // architecture implements CondSelect
 
-	// MulRecipes[x] = function to build v * x from v.
-	MulRecipes map[int64]mulRecipe
+	// mulRecipes[x] = how to build v * x from v.
+	// It is built on first use; access it only through mulRecipe,
+	// as backend workers share the Config.
+	mulRecipes     map[int64]mulRecipe
+	mulCombos      []linearCombo // the instructions that mulRecipes refer to
+	mulRecipesOnce sync.Once
 
 	// SIMDObjReg, if non-nil, converts a base arch register number to the
 	// obj register operand needed for SIMD type t. Many SIMD architectures
@@ -143,9 +149,60 @@ type Types struct {
 	Mask       *types.Type
 }
 
+// A mulRecipe is a way to multiply by a constant
+// with a few linear combination instructions.
 type mulRecipe struct {
-	cost  int
-	Build func(*Value, *Value) *Value // build(m, v) returns v * x built at m.
+	cost int
+	form mulForm   // how the instructions are combined
+	inst [3]uint16 // the instructions, as indices into Config.mulCombos
+}
+
+// A mulForm says how the instructions of a mulRecipe are combined.
+type mulForm uint8
+
+const (
+	mulNone   mulForm = iota // no recipe
+	mulSingle                // a single instruction applied to v and v
+	mulBoth                  // the second, applied twice to the result of the first
+	mulSecond                // the second, applied to v and the result of the first
+	mulFirst                 // the second, applied to the result of the first and v
+	mulPair                  // the third, applied to the results of the first and the second
+	mulChain                 // the three in a chain, each with v as its second input
+)
+
+// A linearCombo is an instruction that computes a*x+b*y.
+type linearCombo struct {
+	a, b int64
+	// cost, in arbitrary units (tenths of cycles, usually)
+	cost int
+	// builds SSA value for a*x+b*y. Use the position
+	// information from m.
+	build func(m, x, y *Value) *Value
+}
+
+// build returns v*x built at m, where r is the recipe for x.
+func (c *Config) buildMul(r mulRecipe, m, v *Value) *Value {
+	first, second, third := &c.mulCombos[r.inst[0]], &c.mulCombos[r.inst[1]], &c.mulCombos[r.inst[2]]
+	switch r.form {
+	case mulSingle:
+		return first.build(m, v, v)
+	case mulBoth:
+		v = first.build(m, v, v)
+		return second.build(m, v, v)
+	case mulSecond:
+		return second.build(m, v, first.build(m, v, v))
+	case mulFirst:
+		return second.build(m, first.build(m, v, v), v)
+	case mulPair:
+		v1 := first.build(m, v, v)
+		v2 := second.build(m, v, v)
+		return third.build(m, v1, v2)
+	case mulChain:
+		v1 := first.build(m, v, v)
+		v2 := second.build(m, v1, v)
+		return third.build(m, v2, v)
+	}
+	panic("no recipe")
 }
 
 // NewTypes creates and populates a Types.
@@ -210,18 +267,16 @@ func (c *Config) HaveByteSwap(size int64) bool {
 	}
 }
 
-func (c *Config) BuildRecipes(arch string) {
-	// Information for strength-reducing multiplies.
-	type linearCombo struct {
-		// we can compute a*x+b*y in one instruction
-		a, b int64
-		// cost, in arbitrary units (tenths of cycles, usually)
-		cost int
-		// builds SSA value for a*x+b*y. Use the position
-		// information from m.
-		build func(m, x, y *Value) *Value
-	}
+// mulRecipe returns the recipe for multiplying by x, if there is one.
+// It is safe for concurrent use.
+func (c *Config) mulRecipe(x int64) (mulRecipe, bool) {
+	c.mulRecipesOnce.Do(func() { c.buildRecipes(c.Arch) })
+	r, ok := c.mulRecipes[x]
+	return r, ok
+}
 
+func (c *Config) buildRecipes(arch string) {
+	// Information for strength-reducing multiplies.
 	// List all the linear combination instructions we have.
 	var linearCombos []linearCombo
 	r := func(a, b int64, cost int, build func(m, x, y *Value) *Value) {
@@ -427,19 +482,26 @@ func (c *Config) BuildRecipes(arch string) {
 		}
 	}
 
-	c.MulRecipes = map[int64]mulRecipe{}
+	if len(linearCombos) > math.MaxUint16 {
+		panic("too many linear combination instructions")
+	}
+	c.mulCombos = linearCombos
+	c.mulRecipes = map[int64]mulRecipe{}
+
+	// add records that x can be computed by the given combination of
+	// instructions, if that is cheaper than what is known so far.
+	add := func(x int64, cost int, form mulForm, first, second, third int) {
+		old := c.mulRecipes[x]
+		if (old.form == mulNone || cost < old.cost) && cost < mulCost {
+			c.mulRecipes[x] = mulRecipe{cost: cost, form: form, inst: [3]uint16{uint16(first), uint16(second), uint16(third)}}
+		}
+	}
 
 	// Single-instruction recipes.
 	// The only option for the input value(s) is v.
-	for _, combo := range linearCombos {
-		x := combo.a + combo.b
-		cost := combo.cost
-		old := c.MulRecipes[x]
-		if (old.Build == nil || cost < old.cost) && cost < mulCost {
-			c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-				return combo.build(m, v, v)
-			}}
-		}
+	for i := range linearCombos {
+		combo := &linearCombos[i]
+		add(combo.a+combo.b, combo.cost, mulSingle, i, 0, 0)
 	}
 	// Two-instruction recipes.
 	// A: Both of the outer's inputs are from the same single-instruction recipe.
@@ -449,45 +511,29 @@ func (c *Config) BuildRecipes(arch string) {
 	// goes first.
 
 	// A
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := (inner.a + inner.b) * (outer.a + outer.b)
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-					v = inner.build(m, v, v)
-					return outer.build(m, v, v)
-				}}
-			}
+	for i := range linearCombos {
+		inner := &linearCombos[i]
+		for j := range linearCombos {
+			outer := &linearCombos[j]
+			add((inner.a+inner.b)*(outer.a+outer.b), inner.cost+outer.cost, mulBoth, i, j, 0)
 		}
 	}
 
 	// B
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := outer.a + outer.b*(inner.a+inner.b)
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-					return outer.build(m, v, inner.build(m, v, v))
-				}}
-			}
+	for i := range linearCombos {
+		inner := &linearCombos[i]
+		for j := range linearCombos {
+			outer := &linearCombos[j]
+			add(outer.a+outer.b*(inner.a+inner.b), inner.cost+outer.cost, mulSecond, i, j, 0)
 		}
 	}
 
 	// C
-	for _, inner := range linearCombos {
-		for _, outer := range linearCombos {
-			x := outer.a*(inner.a+inner.b) + outer.b
-			cost := inner.cost + outer.cost
-			old := c.MulRecipes[x]
-			if (old.Build == nil || cost < old.cost) && cost < mulCost {
-				c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-					return outer.build(m, inner.build(m, v, v), v)
-				}}
-			}
+	for i := range linearCombos {
+		inner := &linearCombos[i]
+		for j := range linearCombos {
+			outer := &linearCombos[j]
+			add(outer.a*(inner.a+inner.b)+outer.b, inner.cost+outer.cost, mulFirst, i, j, 0)
 		}
 	}
 
@@ -498,37 +544,27 @@ func (c *Config) BuildRecipes(arch string) {
 		// E: The first single-instruction is the second's input, and the second is the third's input.
 
 		// D
-		for _, first := range linearCombos {
-			for _, second := range linearCombos {
-				for _, third := range linearCombos {
+		for i := range linearCombos {
+			first := &linearCombos[i]
+			for j := range linearCombos {
+				second := &linearCombos[j]
+				for k := range linearCombos {
+					third := &linearCombos[k]
 					x := third.a*(first.a+first.b) + third.b*(second.a+second.b)
-					cost := first.cost + second.cost + third.cost
-					old := c.MulRecipes[x]
-					if (old.Build == nil || cost < old.cost) && cost < mulCost {
-						c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-							v1 := first.build(m, v, v)
-							v2 := second.build(m, v, v)
-							return third.build(m, v1, v2)
-						}}
-					}
+					add(x, first.cost+second.cost+third.cost, mulPair, i, j, k)
 				}
 			}
 		}
 
 		// E
-		for _, first := range linearCombos {
-			for _, second := range linearCombos {
-				for _, third := range linearCombos {
+		for i := range linearCombos {
+			first := &linearCombos[i]
+			for j := range linearCombos {
+				second := &linearCombos[j]
+				for k := range linearCombos {
+					third := &linearCombos[k]
 					x := third.a*(second.a*(first.a+first.b)+second.b) + third.b
-					cost := first.cost + second.cost + third.cost
-					old := c.MulRecipes[x]
-					if (old.Build == nil || cost < old.cost) && cost < mulCost {
-						c.MulRecipes[x] = mulRecipe{cost: cost, Build: func(m, v *Value) *Value {
-							v1 := first.build(m, v, v)
-							v2 := second.build(m, v1, v)
-							return third.build(m, v2, v)
-						}}
-					}
+					add(x, first.cost+second.cost+third.cost, mulChain, i, j, k)
 				}
 			}
 		}
@@ -536,8 +572,8 @@ func (c *Config) BuildRecipes(arch string) {
 
 	// These cases should be handled specially by rewrite rules.
 	// (Otherwise v * 1 == (neg (neg v)))
-	delete(c.MulRecipes, 0)
-	delete(c.MulRecipes, 1)
+	delete(c.mulRecipes, 0)
+	delete(c.mulRecipes, 1)
 
 	// Currently:
 	// len(c.mulRecipes) == 5984 on arm64

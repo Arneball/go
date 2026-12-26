@@ -952,12 +952,12 @@ func CanMergeSym(x, y Sym) bool {
 }
 
 func CanMulStrengthReduce(config *Config, x int64) bool {
-	_, ok := config.MulRecipes[x]
+	_, ok := config.mulRecipe(x)
 	return ok
 }
 
 func CanMulStrengthReduce32(config *Config, x int32) bool {
-	_, ok := config.MulRecipes[int64(x)]
+	_, ok := config.mulRecipe(int64(x))
 	return ok
 }
 
@@ -1387,7 +1387,9 @@ func MoveSize(align int64, c *Config) int64 {
 // (block and source position) of m.
 // canMulStrengthReduce must have returned true.
 func MulStrengthReduce(m *Value, v *Value, x int64) *Value {
-	return v.Block.Func.Config.MulRecipes[x].Build(m, v)
+	c := v.Block.Func.Config
+	r, _ := c.mulRecipe(x)
+	return c.buildMul(r, m, v)
 }
 
 // MulStrengthReduce32 returns v*x evaluated at the location
@@ -1395,7 +1397,9 @@ func MulStrengthReduce(m *Value, v *Value, x int64) *Value {
 // canMulStrengthReduce32 must have returned true.
 // The upper 32 bits of m might be set to junk.
 func MulStrengthReduce32(m *Value, v *Value, x int32) *Value {
-	return v.Block.Func.Config.MulRecipes[int64(x)].Build(m, v)
+	c := v.Block.Func.Config
+	r, _ := c.mulRecipe(int64(x))
+	return c.buildMul(r, m, v)
 }
 
 func NewPPC64ShiftAuxInt(sh, mb, me, sz int64) int32 {
