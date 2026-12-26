@@ -45,7 +45,7 @@ import (
 )
 
 var ssaConfig *ssa.Config
-var ssaCaches []ssa.Cache
+var ssaCaches []*ssa.Cache // indexed by worker; allocated on a worker's first use
 
 var ssaDump string     // early copy of $GOSSAFUNC; the func name to dump output for
 var ssaDir string      // optional destination for ssa dump file
@@ -111,7 +111,7 @@ func InitConfig(config *ssa.Config) {
 	types.NewPtrCacheEnabled = false
 
 	ssaConfig.Race = base.Flag.Race
-	ssaCaches = make([]ssa.Cache, base.Flag.LowerC)
+	ssaCaches = make([]*ssa.Cache, base.Flag.LowerC)
 
 	// Set up some runtime functions we'll need to call.
 	ir.Syms.AssertE2I = typecheck.LookupRuntimeFunc("assertE2I")
@@ -363,7 +363,11 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 	}
 	s.curfn = fn
 
-	cache := &ssaCaches[worker]
+	cache := ssaCaches[worker]
+	if cache == nil {
+		cache = new(ssa.Cache)
+		ssaCaches[worker] = cache
+	}
 	cache.Reset()
 
 	s.f = ssaConfig.NewFunc(&fe, cache)
