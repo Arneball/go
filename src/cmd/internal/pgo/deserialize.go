@@ -45,10 +45,19 @@ func FromSerialized(r io.Reader) (*Profile, error) {
 		return nil, fmt.Errorf("preprocessed profile malformed header; got %q want %q", gotHdr, serializationHeader)
 	}
 
-	for scanner.Scan() {
-		readStr := scanner.Text()
+	// Function names typically appear in many edges, so share their strings.
+	names := make(map[string]string)
+	intern := func(b []byte) string {
+		if s, ok := names[string(b)]; ok { // does not allocate
+			return s
+		}
+		s := string(b)
+		names[s] = s
+		return s
+	}
 
-		callerName := readStr
+	for scanner.Scan() {
+		callerName := intern(scanner.Bytes())
 
 		if !scanner.Scan() {
 			if err := scanner.Err(); err != nil {
@@ -56,7 +65,7 @@ func FromSerialized(r io.Reader) (*Profile, error) {
 			}
 			return nil, fmt.Errorf("preprocessed profile entry missing callee")
 		}
-		calleeName := scanner.Text()
+		calleeName := intern(scanner.Bytes())
 
 		if !scanner.Scan() {
 			if err := scanner.Err(); err != nil {
@@ -64,15 +73,14 @@ func FromSerialized(r io.Reader) (*Profile, error) {
 			}
 			return nil, fmt.Errorf("preprocessed profile entry missing weight")
 		}
-		readStr = scanner.Text()
+		readStr := scanner.Text()
 
-		split := strings.Split(readStr, " ")
-
-		if len(split) != 2 {
-			return nil, fmt.Errorf("preprocessed profile entry got %v want 2 fields", split)
+		offsetStr, weightStr, ok := strings.Cut(readStr, " ")
+		if !ok || strings.Contains(weightStr, " ") {
+			return nil, fmt.Errorf("preprocessed profile entry got %q want 2 fields", readStr)
 		}
 
-		co, err := strconv.Atoi(split[0])
+		co, err := strconv.Atoi(offsetStr)
 		if err != nil {
 			return nil, fmt.Errorf("preprocessed profile error processing call line: %w", err)
 		}
@@ -83,7 +91,7 @@ func FromSerialized(r io.Reader) (*Profile, error) {
 			CallSiteOffset: co,
 		}
 
-		weight, err := strconv.ParseInt(split[1], 10, 64)
+		weight, err := strconv.ParseInt(weightStr, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("preprocessed profile error processing call weight: %w", err)
 		}
