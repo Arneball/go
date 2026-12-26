@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"internal/abi"
 	"internal/buildcfg"
+	"sync"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
@@ -1761,11 +1762,43 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 		},
 		all...)
 
+	if buildcfg.Experiment.SIMDStable && (cfg.arch == nil || cfg.arch.Family == sys.Wasm) {
+		initWasmSIMD()
+	}
+	if cfg.arch == nil {
+		// The table is for all architectures. Otherwise, simdIntrinsics
+		// builds these when the first one is looked up.
+		addSIMDIntrinsics(addF)
+	}
+}
+
+// simdIntrinsics returns the intrinsics of simdPackage for the target
+// architecture, other than those of wasm. There are thousands of them and
+// few packages use any, so they are built only when one is looked up.
+// The backend looks up intrinsics concurrently, so they are not added
+// to intrinsics.
+func simdIntrinsics() intrinsicBuilders {
+	simdIntrinsicsOnce.Do(func() {
+		ib := intrinsicBuilders{}
+		addSIMDIntrinsics(func(pkg, fn string, b intrinsicBuilder, archFamilies ...sys.ArchFamily) {
+			ib.addForFamilies(pkg, fn, b, archFamilies...)
+		})
+		simdIntrinsicsTable = ib
+	})
+	return simdIntrinsicsTable
+}
+
+var (
+	simdIntrinsicsOnce  sync.Once
+	simdIntrinsicsTable intrinsicBuilders
+)
+
+// addSIMDIntrinsics adds the intrinsics of simdPackage, other than those of wasm.
+func addSIMDIntrinsics(addF func(pkg, fn string, b intrinsicBuilder, archFamilies ...sys.ArchFamily)) {
 	if buildcfg.Experiment.SIMDStable {
 		// Fixed-width SIMD intrinsics.
 		simdAMD64Intrinsics(addF)
 		simdARM64Intrinsics(addF)
-		initWasmSIMD()
 
 		for _, typ := range []string{
 			"Int8x16", "Int16x8", "Int32x4", "Int64x2",
@@ -2799,7 +2832,11 @@ func findIntrinsic(sym *types.Sym) intrinsicBuilder {
 			return nil
 		}
 	}
-	return intrinsics.lookup(Arch.LinkArch.Arch, pkg, fn)
+	b := intrinsics.lookup(Arch.LinkArch.Arch, pkg, fn)
+	if b == nil && pkg == simdPackage && intrinsicsArch != nil {
+		b = simdIntrinsics()[intrinsicKey{Arch.LinkArch.Arch, pkg, fn}]
+	}
+	return b
 }
 
 func IsIntrinsicCall(n *ir.CallExpr) bool {
