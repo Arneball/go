@@ -67,7 +67,7 @@ func (ib intrinsicBuilders) addForArchs(pkg, fn string, b intrinsicBuilder, arch
 func (ib intrinsicBuilders) addForFamilies(pkg, fn string, b intrinsicBuilder, archFamilies ...sys.ArchFamily) {
 	for _, arch := range sys.Archs {
 		if arch.InFamily(archFamilies...) {
-			intrinsics.add(arch, pkg, fn, b)
+			ib.add(arch, pkg, fn, b)
 		}
 	}
 }
