@@ -61,6 +61,7 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 		}
 
 		s := &inlClosureState{bigCaller: bigCaller, profile: profile, fn: fn, callSites: make(map[*ir.ParenExpr]bool), useCounts: calleeUseCounts}
+		s.markFn = s.mark
 		s.parenthesize()
 		inlState[fn] = s
 
@@ -113,7 +114,7 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 							if origCall, inlinedCall := s.edit(&state, i); inlinedCall != nil {
 								// Update AST and recursively mark nodes.
 								paren.X = inlinedCall
-								ir.EditChildren(inlinedCall, s.mark) // mark may append to parens
+								ir.EditChildren(inlinedCall, s.markFn) // mark may append to parens
 								state.InlinedCall(s.fn, origCall, inlinedCall)
 								done = false
 							}
@@ -171,6 +172,7 @@ func DevirtualizeAndInlineFunc(fn *ir.Func, profile *pgoir.Profile) {
 		}
 
 		s := &inlClosureState{bigCaller: bigCaller, profile: profile, fn: fn, callSites: make(map[*ir.ParenExpr]bool), useCounts: make(map[*ir.Func]int)}
+		s.markFn = s.mark
 		s.parenthesize()
 		s.fixpoint()
 		s.unparenthesize()
@@ -183,6 +185,8 @@ type callSite struct {
 }
 
 type inlClosureState struct {
+	markFn func(ir.Node) ir.Node // s.mark, bound once to avoid allocating per node
+
 	fn        *ir.Func
 	profile   *pgoir.Profile
 	callSites map[*ir.ParenExpr]bool // callSites[p] == "p appears in parens" (do not append again)
@@ -266,9 +270,9 @@ func (s *inlClosureState) mark(n ir.Node) ir.Node {
 
 	// can't wrap TailCall's child into ParenExpr
 	if t, ok := n.(*ir.TailCallStmt); ok {
-		ir.EditChildren(t.Call, s.mark)
+		ir.EditChildren(t.Call, s.markFn)
 	} else {
-		ir.EditChildren(n, s.mark)
+		ir.EditChildren(n, s.markFn)
 	}
 
 	if ok {
@@ -290,7 +294,7 @@ func (s *inlClosureState) mark(n ir.Node) ir.Node {
 // parenthesize applies s.mark to all the nodes within
 // s.fn to mark calls and simplify rewriting them in place.
 func (s *inlClosureState) parenthesize() {
-	ir.EditChildren(s.fn, s.mark)
+	ir.EditChildren(s.fn, s.markFn)
 }
 
 func (s *inlClosureState) unparenthesize() {
@@ -333,7 +337,7 @@ func (s *inlClosureState) fixpoint() bool {
 				if origCall, inlinedCall := s.edit(&state, i); inlinedCall != nil {
 					// Update AST and recursively mark nodes.
 					paren.X = inlinedCall
-					ir.EditChildren(inlinedCall, s.mark) // mark may append to parens
+					ir.EditChildren(inlinedCall, s.markFn) // mark may append to parens
 					state.InlinedCall(s.fn, origCall, inlinedCall)
 					done = false
 					changed = true
