@@ -22,6 +22,10 @@ import (
 
 var intrinsics intrinsicBuilders
 
+// intrinsicsArch is the only architecture recorded in intrinsics,
+// or nil if intrinsics covers all of them (as in tests).
+var intrinsicsArch *sys.Arch
+
 // An intrinsicBuilder converts a call node n into an ssa value that
 // implements that call as an intrinsic. args is a list of arguments to the func.
 type intrinsicBuilder func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value
@@ -34,6 +38,7 @@ type intrinsicKey struct {
 
 // intrinsicBuildConfig specifies the config to use for intrinsic building.
 type intrinsicBuildConfig struct {
+	arch          *sys.Arch // if non-nil, build only the intrinsics for this architecture
 	instrumenting bool
 
 	go386     string
@@ -49,7 +54,11 @@ type intrinsicBuildConfig struct {
 type intrinsicBuilders map[intrinsicKey]intrinsicBuilder
 
 // add adds the intrinsic builder b for pkg.fn for the given architecture.
+// It does nothing if arch is excluded by intrinsicsArch.
 func (ib intrinsicBuilders) add(arch *sys.Arch, pkg, fn string, b intrinsicBuilder) {
+	if intrinsicsArch != nil && arch != intrinsicsArch {
+		return
+	}
 	if _, found := ib[intrinsicKey{arch, pkg, fn}]; found {
 		panic(fmt.Sprintf("intrinsic already exists for %v.%v on %v", pkg, fn, arch.Name))
 	}
@@ -84,7 +93,8 @@ func (ib intrinsicBuilders) alias(pkg, fn, targetPkg, targetFn string, archs ...
 			aliased = true
 		}
 	}
-	if !aliased {
+	// With a single architecture, the target may legitimately be missing.
+	if !aliased && intrinsicsArch == nil {
 		panic(fmt.Sprintf("attempted to alias undefined intrinsic: %s.%s", pkg, fn))
 	}
 }
@@ -97,6 +107,7 @@ func (ib intrinsicBuilders) lookup(arch *sys.Arch, pkg, fn string) intrinsicBuil
 func initIntrinsics(cfg *intrinsicBuildConfig) {
 	if cfg == nil {
 		cfg = &intrinsicBuildConfig{
+			arch:          Arch.LinkArch.Arch,
 			instrumenting: base.Flag.Cfg.Instrumenting,
 			go386:         buildcfg.GO386,
 			goamd64:       buildcfg.GOAMD64,
@@ -109,6 +120,7 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 		}
 	}
 	intrinsics = intrinsicBuilders{}
+	intrinsicsArch = cfg.arch
 
 	var p4 []*sys.Arch
 	var p8 []*sys.Arch
