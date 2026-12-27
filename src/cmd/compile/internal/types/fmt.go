@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,7 +65,7 @@ func (s *Sym) Format(f fmt.State, verb rune) {
 		if verb == 'v' && f.Flag('+') {
 			mode = fmtDebug
 		}
-		fmt.Fprint(f, sconv(s, verb, mode))
+		io.WriteString(f, sconv(s, verb, mode))
 
 	default:
 		fmt.Fprintf(f, "%%!%c(*types.Sym=%p)", verb, s)
@@ -208,7 +209,7 @@ func (t *Type) Format(s fmt.State, verb rune) {
 		if verb == 'S' && s.Flag('-') { // %-S is special case for receiver - short typeid format
 			mode = fmtTypeID
 		}
-		fmt.Fprint(s, tconv(t, verb, mode))
+		io.WriteString(s, tconv(t, verb, mode))
 	default:
 		fmt.Fprintf(s, "%%!%c(*Type=%p)", verb, t)
 	}
