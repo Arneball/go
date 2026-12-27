@@ -2526,7 +2526,12 @@ func (r *reader) expr() (res ir.Node) {
 			fun = r.expr()
 		}
 		pos := r.pos()
-		args.Append(r.multiExpr()...)
+		if exprs := r.multiExpr(); len(args) == 0 && len(exprs) != 0 {
+			// Nothing goes before the arguments: use the slice as it is.
+			args = exprs
+		} else {
+			args.Append(exprs...)
+		}
 		dots := r.Bool()
 		n := typecheck.Call(r.curfn, pos, fun, args, dots)
 		switch n.Op() {
@@ -4019,7 +4024,7 @@ func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInd
 	// Create assignment to declare and initialize inlvars.
 	as2 := ir.NewAssignListStmt(call.Pos(), ir.OAS2, ir.ToNodes(inlvars), args)
 	as2.Def = true
-	var as2init ir.Nodes
+	as2init := make(ir.Nodes, 0, len(inlvars))
 	for _, name := range inlvars {
 		if ir.IsBlank(name) {
 			continue
@@ -4029,6 +4034,12 @@ func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInd
 		name.Defn = as2
 	}
 	as2.SetInit(as2init)
+	// Make room for the statements that are added below.
+	ninit := 2
+	if !r.delayResults {
+		ninit += 2 * len(retvars)
+	}
+	init = slices.Grow(init, ninit)
 	init.Append(typecheck.Stmt(callerfn, as2))
 
 	if !r.delayResults {
@@ -4112,6 +4123,16 @@ func (r *reader) inlReturn(ret *ir.ReturnStmt, retvars []*ir.Name) *ir.BlockStmt
 	pos := r.inlCall.Pos()
 
 	block := ir.TakeInit(ret)
+
+	// Make room for the statements that are added below.
+	nblock := 1
+	if len(ret.Results) != 0 {
+		nblock++
+		if r.delayResults {
+			nblock += len(retvars)
+		}
+	}
+	block = slices.Grow(block, nblock)
 
 	if results := ret.Results; len(results) != 0 {
 		assert(len(retvars) == len(results))
