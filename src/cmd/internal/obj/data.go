@@ -47,8 +47,16 @@ func (s *LSym) Grow(lsiz int64) {
 	if len(s.P) >= siz {
 		return
 	}
+	if c := cap(s.P); c != 0 && c < siz && siz < minGrowCap {
+		// A symbol that grows once nearly always grows again.
+		s.GrowCap(minGrowCap)
+	}
 	s.P = append(s.P, make([]byte, siz-len(s.P))...)
 }
+
+// minGrowCap is the least capacity that Grow gives s.P
+// when it has to grow a symbol that has data already.
+const minGrowCap = 64
 
 // GrowCap increases the capacity of s.P to c.
 func (s *LSym) GrowCap(c int64) {
@@ -229,6 +237,10 @@ func (s *LSym) WriteBytes(ctxt *Link, off int64, b []byte) int64 {
 func (s *LSym) AddRel(ctxt *Link, rel Reloc) {
 	if s.Type.IsFIPS() {
 		s.checkFIPSReloc(ctxt, rel)
+	}
+	if s.R == nil {
+		// Most symbols that have a relocation have several.
+		s.R = make([]Reloc, 0, 4)
 	}
 	s.R = append(s.R, rel)
 }
