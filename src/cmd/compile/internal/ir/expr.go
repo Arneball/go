@@ -1249,13 +1249,15 @@ func ReceiverMethodSymSuffix(recv *types.Type, msym *types.Sym, suffix string) *
 		rpkg = rsym.Pkg
 	}
 
-	var b bytes.Buffer
+	// The name is only needed for the lookup, and most fit in buf.
+	var buf [128]byte
+	b := buf[:0]
 	if recv.IsPtr() {
 		// The parentheses aren't really necessary, but
 		// they're pretty traditional at this point.
-		fmt.Fprintf(&b, "(%-S)", recv)
+		b = fmt.Appendf(b, "(%-S)", recv)
 	} else {
-		fmt.Fprintf(&b, "%-S", recv)
+		b = fmt.Appendf(b, "%-S", recv)
 	}
 
 	// A particular receiver type may have multiple non-exported
@@ -1263,14 +1265,14 @@ func ReceiverMethodSymSuffix(recv *types.Type, msym *types.Sym, suffix string) *
 	// package qualifier for names that came from a different
 	// package than the receiver type.
 	if !types.IsExported(msym.Name) && msym.Pkg != rpkg {
-		b.WriteString(".")
-		b.WriteString(msym.Pkg.Prefix)
+		b = append(b, '.')
+		b = append(b, msym.Pkg.Prefix...)
 	}
 
-	b.WriteString(".")
-	b.WriteString(msym.Name)
-	b.WriteString(suffix)
-	return rpkg.LookupBytes(b.Bytes())
+	b = append(b, '.')
+	b = append(b, msym.Name...)
+	b = append(b, suffix...)
+	return rpkg.LookupBytes(b)
 }
 
 // LookupMethodSelector returns the types.Sym of the selector for a method
