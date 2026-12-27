@@ -55,6 +55,9 @@ type PkgDecoder struct {
 	elemEndsEnds [numRelocs]uint32
 
 	scratchRelocEnt []RefTableEntry
+
+	// relocChunk is unused space for the Relocs of new Decoders.
+	relocChunk []RefTableEntry
 }
 
 // PkgPath returns the package path for the package
@@ -196,12 +199,27 @@ func (pr *PkgDecoder) NewDecoderRaw(k SectionKind, idx RelElemIdx) Decoder {
 
 	r.Data.Reset(pr.DataIdx(k, idx))
 	r.Sync(SyncRelocs)
-	r.Relocs = make([]RefTableEntry, r.Len())
+	r.Relocs = pr.newRelocs(r.Len())
 	for i := range r.Relocs {
 		r.Sync(SyncReloc)
 		r.Relocs[i] = RefTableEntry{SectionKind(r.Len()), RelElemIdx(r.Len())}
 	}
 
+	return r
+}
+
+// newRelocs returns a slice of n relocation entries.
+// Most elements have only a few, so those come from a shared chunk.
+func (pr *PkgDecoder) newRelocs(n int) []RefTableEntry {
+	const chunkLen = 128
+	if n > chunkLen/8 {
+		return make([]RefTableEntry, n)
+	}
+	if n > len(pr.relocChunk) {
+		pr.relocChunk = make([]RefTableEntry, chunkLen)
+	}
+	r := pr.relocChunk[:n:n]
+	pr.relocChunk = pr.relocChunk[n:]
 	return r
 }
 
