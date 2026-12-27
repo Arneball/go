@@ -33,6 +33,9 @@ type walkState struct {
 	// the shape type of the OCONVIFACE expression that is its single
 	// static value, if any.
 	shapeConvSources map[*ir.Name]*types.Type
+
+	// orderStates holds the orderStates that are not in use.
+	orderStates []*orderState
 }
 
 // autoLabel generates a new Name node for use with
