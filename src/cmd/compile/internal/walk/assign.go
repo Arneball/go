@@ -299,19 +299,26 @@ func (w *walkState) ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 
 	// affected reports whether expression n could be affected by
 	// the assignments applied so far.
+	var cond func(n ir.Node) bool // made by affected, once
 	affected := func(n ir.Node) bool {
 		if deferResultWrite {
 			return true
 		}
-		return ir.Any(n, func(n ir.Node) bool {
-			if n.Op() == ir.ONAME && assigned.Has(n.(*ir.Name)) {
-				return true
+		if len(assigned) == 0 && !memWrite {
+			return false // no assignment so far can affect anything
+		}
+		if cond == nil {
+			cond = func(n ir.Node) bool {
+				if n.Op() == ir.ONAME && assigned.Has(n.(*ir.Name)) {
+					return true
+				}
+				if memWrite && readsMemory(n) {
+					return true
+				}
+				return false
 			}
-			if memWrite && readsMemory(n) {
-				return true
-			}
-			return false
-		})
+		}
+		return ir.Any(n, cond)
 	}
 
 	// If a needed expression may be affected by an
@@ -324,7 +331,7 @@ func (w *walkState) ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 		}
 	}
 
-	var late ir.Nodes
+	late := make(ir.Nodes, 0, len(nl)) // usually one statement for each assignment
 	for i, lorig := range nl {
 		l, r := lorig, nr[i]
 
@@ -421,6 +428,9 @@ func (w *walkState) ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 		assigned.Add(name)
 	}
 
+	if len(early) == 0 && len(late) != 0 {
+		return late // nothing to put before it, so no need to copy it
+	}
 	early.Append(late.Take()...)
 	return early
 }
