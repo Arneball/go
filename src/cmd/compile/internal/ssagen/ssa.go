@@ -1097,6 +1097,10 @@ type state struct {
 	// varMaps points to the worker's list of empty maps to use for vars.
 	varMaps *[]map[ir.Node]*ssa.Value
 
+	// space for the Aux values of FwdRefs
+	fwdRefAuxes []fwdRefAux
+	fwdRefChunk int
+
 	// addresses of PPARAM and PPARAMOUT variables on the stack.
 	decladdrs map[*ir.Name]*ssa.Value
 
@@ -6813,7 +6817,7 @@ func (s *state) variable(n ir.Node, t *types.Type) *ssa.Value {
 	}
 	// Make a FwdRef, which records a value that's live on block input.
 	// We'll find the matching definition as part of insertPhis.
-	v = s.newValue0A(ssaop.OpFwdRef, t, fwdRefAux{N: n})
+	v = s.newValue0A(ssaop.OpFwdRef, t, s.newFwdRefAux(n))
 	s.fwdVars[n] = v
 	if n.Op() == ir.ONAME {
 		s.addNamedValue(n.(*ir.Name), v)
