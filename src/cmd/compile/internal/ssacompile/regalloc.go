@@ -3879,6 +3879,10 @@ func (d *desiredState) remove(vid ssa.ID) [4]ssaop.Register {
 func (d *desiredState) merge(x *desiredState) bool {
 	oldAvoid := d.avoid
 	d.avoid = d.avoid.Union(x.avoid)
+	if cap(d.entries) == 0 && len(x.entries) > 0 {
+		// All of x's entries are about to be added.
+		d.entries = make([]desiredStateEntry, 0, len(x.entries))
+	}
 	// There should only be a few desired registers, so
 	// linear insert is ok.
 	for _, e := range x.entries {
