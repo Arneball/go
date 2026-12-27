@@ -183,6 +183,7 @@ type factsTable struct {
 	// In addition, ID==0 are checkpoint markers.
 	orderingsStack []ssa.ID
 	orderingCache  *ordering // unused ordering records
+	orderingChunk  int       // number of ordering records last allocated together
 
 	// known lower and upper constant bounds on individual values.
 	limits       []ssa.Limit // indexed by value ID
@@ -486,10 +487,15 @@ func (ft *factsTable) newLimit(v *ssa.Value, newLim ssa.Limit) {
 func (ft *factsTable) addOrdering(v, w *ssa.Value, d domain, r relation) {
 	o := ft.orderingCache
 	if o == nil {
-		o = &ordering{}
-	} else {
-		ft.orderingCache = o.next
+		// Allocate several records at once, more each time.
+		ft.orderingChunk = min(max(2*ft.orderingChunk, 8), 256)
+		chunk := make([]ordering, ft.orderingChunk)
+		for i := range chunk[:len(chunk)-1] {
+			chunk[i].next = &chunk[i+1]
+		}
+		o = &chunk[0]
 	}
+	ft.orderingCache = o.next
 	o.w = w
 	o.d = d
 	o.r = r
