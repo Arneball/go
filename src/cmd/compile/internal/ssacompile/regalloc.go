@@ -934,11 +934,11 @@ func (s *regAllocState) regspec(v *ssa.Value) ssaop.RegInfo {
 	}
 	if op == ssaop.OpArgIntReg {
 		reg := v.Block.Func.Config.IntParamRegs[v.AuxInt8()]
-		return ssaop.RegInfo{Outputs: []ssaop.OutputInfo{{Regs: ssa.RegMaskAt(ssaop.Register(reg))}}}
+		return ssaop.RegInfo{Outputs: argRegOutputs[reg : reg+1 : reg+1]}
 	}
 	if op == ssaop.OpArgFloatReg {
 		reg := v.Block.Func.Config.FloatParamRegs[v.AuxInt8()]
-		return ssaop.RegInfo{Outputs: []ssaop.OutputInfo{{Regs: ssa.RegMaskAt(ssaop.Register(reg))}}}
+		return ssaop.RegInfo{Outputs: argRegOutputs[reg : reg+1 : reg+1]}
 	}
 	if op.IsCall() {
 		if ac, ok := v.Aux.(*ssa.AuxCall); ok && ac.RegCache != nil {
@@ -950,6 +950,15 @@ func (s *regAllocState) regspec(v *ssa.Value) ssaop.RegInfo {
 	}
 	return ssaop.OpcodeTable[op].Reg
 }
+
+// argRegOutputs[r] is the output of an operation whose result is in register r.
+// It is shared by all uses, and must not be modified.
+var argRegOutputs = func() (out [128]ssaop.OutputInfo) {
+	for r := range out {
+		out[r].Regs = ssa.RegMaskAt(ssaop.Register(r))
+	}
+	return out
+}()
 
 func (s *regAllocState) isGReg(r ssaop.Register) bool {
 	return s.f.Config.HasGReg && s.GReg == r
