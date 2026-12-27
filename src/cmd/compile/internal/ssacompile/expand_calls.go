@@ -281,9 +281,9 @@ func (x *expandState) rewriteCallArgs(v *ssa.Value, firstArg int) {
 	aux := v.Aux.(*ssa.AuxCall)
 	m0 := v.MemoryArg()
 	mem := m0
-	allResults := []*ssa.Value{}
-	oldArgs := []*ssa.Value{}
 	argsWithoutMem := v.Args[firstArg : len(v.Args)-1] // Also strip closure/interface Op-specific args
+	allResults := make([]*ssa.Value, 0, aux.AbiInfo.InRegistersUsed())
+	oldArgs := make([]*ssa.Value, 0, len(argsWithoutMem))
 
 	sp := x.sp
 	if v.Op == ssaop.OpTailLECall || v.Op == ssaop.OpTailLECallInter {

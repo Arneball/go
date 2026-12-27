@@ -70,6 +70,12 @@ func makefield(name string, t *types.Type) *types.Field {
 // methods returns the methods of the non-interface type t, sorted by name.
 // Generates stub functions as needed.
 func methods(t *types.Type) []*typeSig {
+	return methodSigs(t, true)
+}
+
+// methodSigs is like methods, but it leaves out the types of the
+// methods unless withTypes is set, as making them is costly.
+func methodSigs(t *types.Type, withTypes bool) []*typeSig {
 	if t.HasShape() {
 		// Shape types have no methods.
 		return nil
@@ -112,11 +118,13 @@ func methods(t *types.Type) []*typeSig {
 		}
 
 		sig := &typeSig{
-			name:  f.Sym,
-			isym:  methodWrapper(t, f, true),
-			tsym:  methodWrapper(t, f, false),
-			type_: typecheck.NewMethodType(f.Type, t),
-			mtype: typecheck.NewMethodType(f.Type, nil),
+			name: f.Sym,
+			isym: methodWrapper(t, f, true),
+			tsym: methodWrapper(t, f, false),
+		}
+		if withTypes {
+			sig.type_ = typecheck.NewMethodType(f.Type, t)
+			sig.mtype = typecheck.NewMethodType(f.Type, nil)
 		}
 		if f.Nointerface() {
 			// In the case of a nointerface method on an instantiated
@@ -315,8 +323,8 @@ func dname(name, tag string, pkg *types.Pkg, exported, embedded bool) *obj.LSym 
 // dextratype dumps the fields of a runtime.uncommontype.
 // dataAdd is the offset in bytes after the header where the
 // backing array of the []method field should be written.
-func dextratype(lsym *obj.LSym, off int64, t *types.Type, dataAdd int) {
-	m := methods(t)
+// m is methods(t).
+func dextratype(lsym *obj.LSym, off int64, t *types.Type, dataAdd int, m []*typeSig) {
 	if t.Sym() == nil && len(m) == 0 && !t.NotInHeap() {
 		base.Fatalf("extra requested of type with no extra info %v", t)
 	}
@@ -441,7 +449,7 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 	var sptr *obj.LSym
 	if !t.IsPtr() || t.IsPtrElem() {
 		tptr := types.NewPtr(t)
-		if t.Sym() != nil || methods(tptr) != nil {
+		if t.Sym() != nil || methodSigs(tptr, false) != nil {
 			sptrWeak = false
 		}
 		sptr = writeType(tptr)
@@ -778,7 +786,15 @@ func writeType(t *types.Type) *obj.LSym {
 	// which decides TFlagUncommon.
 	// NotInHeap is only final once t's size is computed.
 	types.CalcSize(t)
-	extra := t.Sym() != nil || len(methods(t)) != 0 || t.NotInHeap()
+	// methods makes new types on every call, so call it only once,
+	// and only when the result is first needed.
+	var ms []*typeSig
+	haveMethods := false
+	extra := t.Sym() != nil
+	if !extra {
+		ms, haveMethods = methods(t), true
+		extra = len(ms) != 0 || t.NotInHeap()
+	}
 
 	// Decide the underlying type of the descriptor, and remember
 	// the size we need for variable-length data.
@@ -816,7 +832,10 @@ func writeType(t *types.Type) *obj.LSym {
 		C = B + rttype.UncommonType.Size()
 	}
 	D := C + int64(dataAdd)
-	E := D + int64(len(methods(t)))*rttype.Method.Size()
+	if !haveMethods {
+		ms = methods(t)
+	}
+	E := D + int64(len(ms))*rttype.Method.Size()
 
 	// Write the runtime._type
 	c := rttype.NewCursor(lsym, 0, rt)
@@ -945,7 +964,7 @@ func writeType(t *types.Type) *obj.LSym {
 
 	// Write the extra info, if any.
 	if extra {
-		dextratype(lsym, B, t, dataAdd)
+		dextratype(lsym, B, t, dataAdd, ms)
 	}
 
 	dupok := 0
@@ -1082,7 +1101,7 @@ func writeITab(lsym *obj.LSym, typ, iface *types.Type, allowNonImplement bool) {
 
 	// both sigs and methods are sorted by name,
 	// so we can find the intersection in a single pass
-	for _, m := range methods(typ) {
+	for _, m := range methodSigs(typ, false) {
 		if m.name == sigs[0].Sym {
 			entries = append(entries, m.isym)
 			if m.isym == nil {

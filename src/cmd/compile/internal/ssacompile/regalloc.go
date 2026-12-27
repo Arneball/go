@@ -247,6 +247,7 @@ type regAllocState struct {
 
 	// cache of use records
 	freeUseRecords *ssa.Use
+	useChunk       int // number of use records last allocated together
 
 	// endRegs[blockid] is the register state at the end of each block.
 	// encoded as a set of endReg records.
@@ -803,11 +804,16 @@ func (s *regAllocState) close() {
 // All calls to addUse must happen with nonincreasing dist.
 func (s *regAllocState) addUse(id ssa.ID, dist int32, pos src.XPos) {
 	r := s.freeUseRecords
-	if r != nil {
-		s.freeUseRecords = r.Next
-	} else {
-		r = &ssa.Use{}
+	if r == nil {
+		// Allocate several records at once, more each time.
+		s.useChunk = min(max(2*s.useChunk, 8), 512)
+		chunk := make([]ssa.Use, s.useChunk)
+		for i := range chunk[:len(chunk)-1] {
+			chunk[i].Next = &chunk[i+1]
+		}
+		r = &chunk[0]
 	}
+	s.freeUseRecords = r.Next
 	r.Dist = dist
 	r.Pos = pos
 	r.Next = s.values[id].Uses
@@ -928,11 +934,11 @@ func (s *regAllocState) regspec(v *ssa.Value) ssaop.RegInfo {
 	}
 	if op == ssaop.OpArgIntReg {
 		reg := v.Block.Func.Config.IntParamRegs[v.AuxInt8()]
-		return ssaop.RegInfo{Outputs: []ssaop.OutputInfo{{Regs: ssa.RegMaskAt(ssaop.Register(reg))}}}
+		return ssaop.RegInfo{Outputs: argRegOutputs[reg : reg+1 : reg+1]}
 	}
 	if op == ssaop.OpArgFloatReg {
 		reg := v.Block.Func.Config.FloatParamRegs[v.AuxInt8()]
-		return ssaop.RegInfo{Outputs: []ssaop.OutputInfo{{Regs: ssa.RegMaskAt(ssaop.Register(reg))}}}
+		return ssaop.RegInfo{Outputs: argRegOutputs[reg : reg+1 : reg+1]}
 	}
 	if op.IsCall() {
 		if ac, ok := v.Aux.(*ssa.AuxCall); ok && ac.RegCache != nil {
@@ -944,6 +950,15 @@ func (s *regAllocState) regspec(v *ssa.Value) ssaop.RegInfo {
 	}
 	return ssaop.OpcodeTable[op].Reg
 }
+
+// argRegOutputs[r] is the output of an operation whose result is in register r.
+// It is shared by all uses, and must not be modified.
+var argRegOutputs = func() (out [128]ssaop.OutputInfo) {
+	for r := range out {
+		out[r].Regs = ssa.RegMaskAt(ssaop.Register(r))
+	}
+	return out
+}()
 
 func (s *regAllocState) isGReg(r ssaop.Register) bool {
 	return s.f.Config.HasGReg && s.GReg == r
@@ -2760,7 +2775,8 @@ type edgeState struct {
 
 	// for each pre-regalloc value, a list of equivalent cached values
 	cache      map[ssa.ID][]*ssa.Value
-	cachedVals []ssa.ID // (superset of) keys of the above map, for deterministic iteration
+	cachedVals []ssa.ID       // (superset of) keys of the above map, for deterministic iteration
+	cacheFree  [][]*ssa.Value // empty slices to reuse as values of the above map
 
 	// map from location to the value it contains
 	contents map[ssa.Location]contentRecord
@@ -2803,6 +2819,14 @@ func (e *edgeState) setup(idx int, srcReg []endReg, dstReg []startReg, stacklive
 	}
 
 	// Clear state.
+	for _, vid := range e.cachedVals {
+		// cachedVals may list a value more than once.
+		// Deleting it here ensures that its slice is kept only once.
+		if a := e.cache[vid]; cap(a) > 0 {
+			e.cacheFree = append(e.cacheFree, a[:0])
+			delete(e.cache, vid)
+		}
+	}
 	clear(e.cache)
 	e.cachedVals = e.cachedVals[:0]
 	clear(e.contents)
@@ -3094,6 +3118,10 @@ func (e *edgeState) set(loc ssa.Location, vid ssa.ID, c *ssa.Value, final bool, 
 	}
 	if len(a) == 0 {
 		e.cachedVals = append(e.cachedVals, vid)
+	}
+	if n := len(e.cacheFree); cap(a) == 0 && n > 0 {
+		a = e.cacheFree[n-1]
+		e.cacheFree = e.cacheFree[:n-1]
 	}
 	a = append(a, c)
 	e.cache[vid] = a
@@ -3851,6 +3879,10 @@ func (d *desiredState) remove(vid ssa.ID) [4]ssaop.Register {
 func (d *desiredState) merge(x *desiredState) bool {
 	oldAvoid := d.avoid
 	d.avoid = d.avoid.Union(x.avoid)
+	if cap(d.entries) == 0 && len(x.entries) > 0 {
+		// All of x's entries are about to be added.
+		d.entries = make([]desiredStateEntry, 0, len(x.entries))
+	}
 	// There should only be a few desired registers, so
 	// linear insert is ok.
 	for _, e := range x.entries {

@@ -6,6 +6,7 @@ package base
 
 import (
 	"cmd/internal/obj"
+	"unsafe"
 )
 
 // ReservedImports are import paths used internally for generated
@@ -36,6 +37,19 @@ func PkgLinksym(prefix, name string, abi obj.ABI) *obj.LSym {
 	sep := "."
 	if ReservedImports[prefix] {
 		sep = ":"
+	}
+
+	// Most calls are for a symbol that exists already. Look it up by a
+	// name built on the stack, so that only a new symbol allocates one.
+	var buf [128]byte
+	if len(prefix)+len(sep)+len(name) <= len(buf) {
+		b := append(buf[:0], prefix...)
+		b = append(b, sep...)
+		b = append(b, name...)
+		// The lookup does not retain the name, so it may alias b.
+		if s := Ctxt.LookupABIInited(unsafe.String(&b[0], len(b)), abi); s != nil {
+			return s
+		}
 	}
 	return linksym(prefix, prefix+sep+name, abi)
 }

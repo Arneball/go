@@ -119,6 +119,30 @@ func (ctxt *Link) LookupABIInit(name string, abi ABI, init func(s *LSym)) *LSym 
 	return &once.sym
 }
 
+// LookupABIInited looks up the symbol with name name and ABI abi.
+// It returns nil unless the symbol exists and has been initialized
+// by LookupABIInit. It does not retain name.
+func (ctxt *Link) LookupABIInited(name string, abi ABI) *LSym {
+	var hash *sync.Map
+	switch abi {
+	case ABI0:
+		hash = &ctxt.hash
+	case ABIInternal:
+		hash = &ctxt.funchash
+	default:
+		panic("unknown ABI")
+	}
+	c, _ := hash.Load(name)
+	if c == nil {
+		return nil
+	}
+	once := c.(*symOnce)
+	if !once.inited.Load() {
+		return nil
+	}
+	return &once.sym
+}
+
 // Lookup looks up the symbol with name name.
 // If it does not exist, it creates it.
 func (ctxt *Link) Lookup(name string) *LSym {

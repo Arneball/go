@@ -8,6 +8,7 @@ import (
 	"internal/buildcfg"
 	"internal/pkgbits"
 	"io"
+	"slices"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
@@ -46,8 +47,10 @@ type linker struct {
 // relocAll ensures that all elements specified by pr and relocs are
 // copied into the output export data file, and returns the
 // corresponding indices in the output.
-func (l *linker) relocAll(pr *pkgReader, relocs []pkgbits.RefTableEntry) []pkgbits.RefTableEntry {
-	res := make([]pkgbits.RefTableEntry, len(relocs))
+//
+// The result is appended to buf[:0], which must not overlap relocs.
+func (l *linker) relocAll(pr *pkgReader, relocs, buf []pkgbits.RefTableEntry) []pkgbits.RefTableEntry {
+	res := slices.Grow(buf[:0], len(relocs))[:len(relocs)]
 	for i, rent := range relocs {
 		rent.Idx = l.relocIdx(pr, rent.Kind, rent.Idx)
 		res[i] = rent
@@ -120,7 +123,7 @@ func (l *linker) relocPkg(pr *pkgReader, idx index) index {
 	// from when the package was originally written as "". Probably not
 	// a big deal, but a little annoying. Maybe relocating
 	// cross-references in place is the way to go after all.
-	w.Relocs = l.relocAll(pr, r.Relocs)
+	w.Relocs = l.relocAll(pr, r.Relocs, w.Relocs)
 
 	_ = r.String() // original path
 	w.String(path)
@@ -252,9 +255,11 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 // relocCommon copies the specified element from pr into w,
 // recursively relocating any referenced elements as well.
 func (l *linker) relocCommon(pr *pkgReader, w *pkgbits.Encoder, k pkgbits.SectionKind, idx index) {
-	r := pr.NewDecoderRaw(k, idx)
-	w.Relocs = l.relocAll(pr, r.Relocs)
-	io.Copy(&w.Data, &r.Data)
+	r := pr.TempDecoderRaw(k, idx)
+	w.Relocs = l.relocAll(pr, r.Relocs, w.Relocs)
+	// Not io.Copy, which would make r escape.
+	r.Data.WriteTo(&w.Data)
+	pr.RetireDecoder(&r)
 	w.Flush()
 }
 

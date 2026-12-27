@@ -58,8 +58,11 @@ func (pw *PkgEncoder) DumpTo(out0 io.Writer) (fingerprint [8]byte) {
 	h := sha256.New()
 	out := io.MultiWriter(out0, h)
 
+	var scratch []byte
 	writeUint32 := func(x uint32) {
-		assert(binary.Write(out, binary.LittleEndian, x) == nil)
+		scratch = binary.LittleEndian.AppendUint32(scratch[:0], x)
+		_, err := out.Write(scratch)
+		assert(err == nil)
 	}
 
 	writeUint32(uint32(pw.version))
@@ -94,7 +97,12 @@ func (pw *PkgEncoder) DumpTo(out0 io.Writer) (fingerprint [8]byte) {
 	// Write elemData.
 	for _, elems := range &pw.elems {
 		for _, elem := range elems {
-			_, err := io.WriteString(out, elem)
+			// Writing the string to out would make a copy of it
+			// for every writer that cannot write a string.
+			_, err := io.WriteString(out0, elem)
+			assert(err == nil)
+			scratch = append(scratch[:0], elem...)
+			_, err = h.Write(scratch)
 			assert(err == nil)
 		}
 	}
@@ -138,11 +146,15 @@ func (pw *PkgEncoder) NewEncoderRaw(k SectionKind) *Encoder {
 	idx := RelElemIdx(len(pw.elems[k]))
 	pw.elems[k] = append(pw.elems[k], "") // placeholder
 
-	return &Encoder{
+	w := &Encoder{
 		p:   pw,
 		k:   k,
 		Idx: idx,
 	}
+	// Most elements are small. Start them out in the Encoder itself.
+	w.Data = *bytes.NewBuffer(w.dataBuf[:0])
+	w.Relocs = w.relocBuf[:0]
+	return w
 }
 
 // An Encoder provides methods for encoding an individual element's
@@ -158,15 +170,24 @@ type Encoder struct {
 
 	k   SectionKind
 	Idx RelElemIdx // index within relocation section
+
+	// nreloc is the number of entries that rawReloc has added at the
+	// end of Relocs. Only those are deduplicated.
+	nreloc int
+
+	dataBuf  [64]byte         // initial space for Data
+	relocBuf [4]RefTableEntry // initial space for Relocs
 }
+
+// relocMapMin is the number of relocations added by rawReloc
+// from which an Encoder looks them up in RelocMap.
+const relocMapMin = 16
 
 // Flush finalizes the element's bitstream and returns its [RelElemIdx].
 func (w *Encoder) Flush() RelElemIdx {
-	var sb strings.Builder
-
-	// Backup the data so we write the relocations at the front.
-	var tmp bytes.Buffer
-	io.Copy(&tmp, &w.Data)
+	// The relocations go at the front of the element, but they are
+	// only known now. Encode them after the data, and swap the two below.
+	ndata := w.Data.Len()
 
 	// TODO(mdempsky): Consider writing these out separately so they're
 	// easier to strip, along with function bodies, so that we can prune
@@ -183,9 +204,13 @@ func (w *Encoder) Flush() RelElemIdx {
 		w.Len(int(rEnt.Idx))
 	}
 
-	io.Copy(&sb, &w.Data)
-	io.Copy(&sb, &tmp)
+	buf := w.Data.Bytes()
+	var sb strings.Builder
+	sb.Grow(len(buf))
+	sb.Write(buf[ndata:])
+	sb.Write(buf[:ndata])
 	w.p.elems[w.k][w.Idx] = sb.String()
+	w.Data.Reset()
 
 	return w.Idx
 }
@@ -220,12 +245,28 @@ func (w *Encoder) rawReloc(k SectionKind, idx RelElemIdx) int {
 			return int(i)
 		}
 	} else {
-		w.RelocMap = make(map[RefTableEntry]uint32)
+		// Few elements have many relocations, so search the ones
+		// added so far, and only make a map once there are many.
+		first := len(w.Relocs) - w.nreloc
+		for i, r := range w.Relocs[first:] {
+			if r == e {
+				return first + i
+			}
+		}
+		if w.nreloc >= relocMapMin {
+			w.RelocMap = make(map[RefTableEntry]uint32, 2*w.nreloc)
+			for i, r := range w.Relocs[first:] {
+				w.RelocMap[r] = uint32(first + i)
+			}
+		}
 	}
 
 	i := len(w.Relocs)
-	w.RelocMap[e] = uint32(i)
+	if w.RelocMap != nil {
+		w.RelocMap[e] = uint32(i)
+	}
 	w.Relocs = append(w.Relocs, e)
+	w.nreloc++
 	return i
 }
 

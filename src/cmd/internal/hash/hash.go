@@ -17,9 +17,19 @@ const Size32 = 32
 // Note that New32 and [Sum32] compute different hashes.
 func New32() hash.Hash {
 	h := sha256.New()
-	_, _ = h.Write([]byte{1}) // make this hash different from sha256
+	_, _ = h.Write(prefix32)
 	return h
 }
+
+// Reset32 resets h, which must have been returned by [New32], to its
+// initial state, so that it can be reused in place of a new hash.
+func Reset32(h hash.Hash) {
+	h.Reset()
+	_, _ = h.Write(prefix32)
+}
+
+// prefix32 starts every [New32] hash, to make it different from sha256.
+var prefix32 = []byte{1}
 
 // Sum32 returns a 32-byte checksum of the data.
 // Note that Sum32 and [New32] compute different hashes.

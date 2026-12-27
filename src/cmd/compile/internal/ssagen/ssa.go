@@ -45,7 +45,17 @@ import (
 )
 
 var ssaConfig *ssa.Config
-var ssaCaches []ssa.Cache
+var ssaCaches []*ssa.Cache // indexed by worker; allocated on a worker's first use
+
+// varMaps holds, for each worker, empty maps to reuse for the
+// variables of a block (state.vars). There is a map for every block,
+// and most of them stay small.
+var varMaps [][]map[ir.Node]*ssa.Value
+
+const (
+	maxVarMapLen = 8    // largest map to keep, by its number of entries
+	maxVarMaps   = 1024 // most maps to keep for a worker
+)
 
 var ssaDump string     // early copy of $GOSSAFUNC; the func name to dump output for
 var ssaDir string      // optional destination for ssa dump file
@@ -111,7 +121,8 @@ func InitConfig(config *ssa.Config) {
 	types.NewPtrCacheEnabled = false
 
 	ssaConfig.Race = base.Flag.Race
-	ssaCaches = make([]ssa.Cache, base.Flag.LowerC)
+	ssaCaches = make([]*ssa.Cache, base.Flag.LowerC)
+	varMaps = make([][]map[ir.Node]*ssa.Value, base.Flag.LowerC)
 
 	// Set up some runtime functions we'll need to call.
 	ir.Syms.AssertE2I = typecheck.LookupRuntimeFunc("assertE2I")
@@ -363,11 +374,16 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 	}
 	s.curfn = fn
 
-	cache := &ssaCaches[worker]
+	cache := ssaCaches[worker]
+	if cache == nil {
+		cache = new(ssa.Cache)
+		ssaCaches[worker] = cache
+	}
 	cache.Reset()
 
 	s.f = ssaConfig.NewFunc(&fe, cache)
 	s.config = ssaConfig
+	s.varMaps = &varMaps[worker]
 	s.f.Type = fn.Type()
 	s.f.Name = name
 	s.f.PrintOrHtmlSSA = printssa
@@ -604,6 +620,16 @@ func buildssa(compiler ssa.Compiler, fn *ir.Func, worker int, isPgoHot bool) (*s
 	}
 
 	s.insertPhis()
+
+	// The variables of the blocks are no longer needed.
+	// Keep the small maps for the next function.
+	for _, vars := range s.defvars {
+		if vars != nil && len(vars) <= maxVarMapLen && len(*s.varMaps) < maxVarMaps {
+			clear(vars)
+			*s.varMaps = append(*s.varMaps, vars)
+		}
+	}
+	s.defvars = nil
 
 	// Main call to ssa package to compile function
 	compiler.Compile(s.f, htmlWriter)
@@ -1068,6 +1094,13 @@ type state struct {
 	// all defined variables at the end of each block. Indexed by block ID.
 	defvars []map[ir.Node]*ssa.Value
 
+	// varMaps points to the worker's list of empty maps to use for vars.
+	varMaps *[]map[ir.Node]*ssa.Value
+
+	// space for the Aux values of FwdRefs
+	fwdRefAuxes []fwdRefAux
+	fwdRefChunk int
+
 	// addresses of PPARAM and PPARAMOUT variables on the stack.
 	decladdrs map[*ir.Name]*ssa.Value
 
@@ -1193,7 +1226,12 @@ func (s *state) startBlock(b *ssa.Block) {
 		s.Fatalf("starting block %v when block %v has not ended", b, s.curBlock)
 	}
 	s.curBlock = b
-	s.vars = map[ir.Node]*ssa.Value{}
+	if n := len(*s.varMaps); n > 0 {
+		s.vars = (*s.varMaps)[n-1]
+		*s.varMaps = (*s.varMaps)[:n-1]
+	} else {
+		s.vars = map[ir.Node]*ssa.Value{}
+	}
 	clear(s.fwdVars)
 	for len(s.blockStarts) <= int(b.ID) {
 		s.blockStarts = append(s.blockStarts, src.NoXPos)
@@ -6779,7 +6817,7 @@ func (s *state) variable(n ir.Node, t *types.Type) *ssa.Value {
 	}
 	// Make a FwdRef, which records a value that's live on block input.
 	// We'll find the matching definition as part of insertPhis.
-	v = s.newValue0A(ssaop.OpFwdRef, t, fwdRefAux{N: n})
+	v = s.newValue0A(ssaop.OpFwdRef, t, s.newFwdRefAux(n))
 	s.fwdVars[n] = v
 	if n.Op() == ir.ONAME {
 		s.addNamedValue(n.(*ir.Name), v)

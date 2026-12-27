@@ -7,6 +7,7 @@ package ssa
 import (
 	"fmt"
 	rtabi "internal/abi"
+	"slices"
 
 	"cmd/compile/internal/abi"
 	"cmd/compile/internal/base"
@@ -178,6 +179,8 @@ func (a *AuxCall) Reg(i *ssaop.RegInfo, c *Config) *ssaop.RegInfo {
 		return a.RegCache
 	}
 
+	a.RegCache.Inputs = slices.Grow(a.RegCache.Inputs, a.AbiInfo.InRegistersUsed()+len(i.Inputs))
+	a.RegCache.Outputs = slices.Grow(a.RegCache.Outputs, a.AbiInfo.OutRegistersUsed()+len(i.Outputs))
 	k := len(i.Inputs)
 	for _, p := range a.AbiInfo.InParams() {
 		for _, r := range p.Registers {

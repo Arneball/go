@@ -266,7 +266,5 @@ func newConfig(arch string, types ssa.Types, ctxt *obj.Link, optimize, softfloat
 		ssaop.OpcodeTable[ssaop.Op386LoweredWB].Reg.Clobbers = ssaop.OpcodeTable[ssaop.Op386LoweredWB].Reg.Clobbers.AddReg(3) // BX
 	}
 
-	c.BuildRecipes(arch)
-
 	return c
 }

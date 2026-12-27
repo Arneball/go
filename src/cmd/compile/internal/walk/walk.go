@@ -33,6 +33,9 @@ type walkState struct {
 	// the shape type of the OCONVIFACE expression that is its single
 	// static value, if any.
 	shapeConvSources map[*ir.Name]*types.Type
+
+	// orderStates holds the orderStates that are not in use.
+	orderStates []*orderState
 }
 
 // autoLabel generates a new Name node for use with
@@ -328,6 +331,12 @@ func (w *walkState) backingArrayPtrLen(n ir.Node) (ptr, length ir.Node) {
 	return ptr, length
 }
 
+// isSoftFloat reports whether operations on typ need function calls
+// when the target has no floating point instructions.
+func isSoftFloat(typ *types.Type) bool {
+	return types.IsFloat[typ.Kind()] || types.IsComplex[typ.Kind()]
+}
+
 // mayCall reports whether evaluating expression n may require
 // function calls, which could clobber function call arguments/results
 // currently on the stack.
@@ -346,10 +355,7 @@ func mayCall(n ir.Node) bool {
 		return true
 	}
 
-	isSoftFloat := func(typ *types.Type) bool {
-		return types.IsFloat[typ.Kind()] || types.IsComplex[typ.Kind()]
-	}
-
+	// The function below captures nothing, so that it needs no allocation.
 	return ir.Any(n, func(n ir.Node) bool {
 		// walk should have already moved any Init blocks off of
 		// expressions.

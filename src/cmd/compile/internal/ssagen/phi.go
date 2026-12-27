@@ -26,12 +26,30 @@ const smallBlocks = 500
 const debugPhi = false
 
 // fwdRefAux wraps an arbitrary ir.Node as an ssa.Aux for use with OpFwdref.
+// It is used by pointer (see newFwdRefAux), so that making an ssa.Aux
+// of it does not allocate.
 type fwdRefAux struct {
 	_ [0]func() // ensure ir.Node isn't compared for equality
 	N ir.Node
 }
 
-func (fwdRefAux) CanBeAnSSAAux() {}
+func (*fwdRefAux) CanBeAnSSAAux() {}
+
+// String prints a like the value it points to, for debugging output.
+func (a *fwdRefAux) String() string { return fmt.Sprint(*a) }
+
+// newFwdRefAux returns the Aux for a FwdRef of n.
+func (s *state) newFwdRefAux(n ir.Node) *fwdRefAux {
+	if len(s.fwdRefAuxes) == 0 {
+		// Allocate several at once, more each time.
+		s.fwdRefChunk = min(max(2*s.fwdRefChunk, 4), 64)
+		s.fwdRefAuxes = make([]fwdRefAux, s.fwdRefChunk)
+	}
+	a := &s.fwdRefAuxes[0]
+	s.fwdRefAuxes = s.fwdRefAuxes[1:]
+	a.N = n
+	return a
+}
 
 // insertPhis finds all the places in the function where a phi is
 // necessary and inserts them.
@@ -77,7 +95,7 @@ func (s *phiState) insertPhis() {
 			if v.Op != ssaop.OpFwdRef {
 				continue
 			}
-			var_ := v.Aux.(fwdRefAux).N
+			var_ := v.Aux.(*fwdRefAux).N
 
 			// Optimization: look back 1 block for the definition.
 			if len(b.Preds) == 1 {
@@ -214,7 +232,7 @@ func (s *phiState) resolveFwdRefs() {
 			if v.Op != ssaop.OpFwdRef {
 				continue
 			}
-			n := s.varnum[v.Aux.(fwdRefAux).N]
+			n := s.varnum[v.Aux.(*fwdRefAux).N]
 			v.Op = ssaop.OpCopy
 			v.Aux = nil
 			v.AddArg(values[n])
@@ -281,7 +299,7 @@ func (s *simplePhiState) insertPhis() {
 				continue
 			}
 			s.fwdrefs = append(s.fwdrefs, v)
-			var_ := v.Aux.(fwdRefAux).N
+			var_ := v.Aux.(*fwdRefAux).N
 			if _, ok := s.defvars[b.ID][var_]; !ok {
 				s.defvars[b.ID][var_] = v // treat FwdDefs as definitions.
 			}
@@ -295,7 +313,7 @@ loop:
 		v := s.fwdrefs[len(s.fwdrefs)-1]
 		s.fwdrefs = s.fwdrefs[:len(s.fwdrefs)-1]
 		b := v.Block
-		var_ := v.Aux.(fwdRefAux).N
+		var_ := v.Aux.(*fwdRefAux).N
 		if b == s.f.Entry {
 			// No variable should be live at entry.
 			s.s.Fatalf("value %v (%v) incorrectly live at entry", var_, v)
@@ -363,7 +381,7 @@ func (s *simplePhiState) lookupVarOutgoing(b *ssa.Block, t *types.Type, var_ ir.
 		}
 	}
 	// Generate a FwdRef for the variable and return that.
-	v := b.NewValue0A(line, ssaop.OpFwdRef, t, fwdRefAux{N: var_})
+	v := b.NewValue0A(line, ssaop.OpFwdRef, t, s.s.newFwdRefAux(var_))
 	s.defvars[b.ID][var_] = v
 	if var_.Op() == ir.ONAME {
 		s.s.addNamedValue(var_.(*ir.Name), v)

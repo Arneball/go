@@ -36,17 +36,28 @@ import (
 	"cmd/internal/obj"
 	"cmd/internal/src"
 	"internal/abi"
+	"sync"
 )
 
-var sharedProgArray = new([10000]obj.Prog) // *T instead of T to work around issue 19839
+// totalCachedProgs is the number of Progs cached across all workers.
+const totalCachedProgs = 10000
+
+// progCaches returns the per-worker Prog caches, indexed by worker.
+// Each cache is allocated on its worker's first use.
+var progCaches = sync.OnceValue(func() [][]obj.Prog {
+	return make([][]obj.Prog, base.Flag.LowerC)
+})
 
 // NewProgs returns a new Progs for fn.
 // worker indicates which of the backend workers will use the Progs.
 func NewProgs(fn *ir.Func, worker int) *Progs {
 	pp := new(Progs)
 	if base.Ctxt.CanReuseProgs() {
-		sz := len(sharedProgArray) / base.Flag.LowerC
-		pp.Cache = sharedProgArray[sz*worker : sz*(worker+1)]
+		cache := &progCaches()[worker]
+		if *cache == nil {
+			*cache = make([]obj.Prog, totalCachedProgs/base.Flag.LowerC)
+		}
+		pp.Cache = *cache
 	}
 	pp.CurFunc = fn
 

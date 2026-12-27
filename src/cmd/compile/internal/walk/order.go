@@ -549,14 +549,37 @@ func (w *walkState) orderBlock(n *ir.Nodes, free map[string][]*ir.Name) {
 		// but it doesn't. So we use the first statement's position instead.
 		ir.SetPos((*n)[0])
 	}
-	var order orderState
-	order.walkstate = w
-	order.free = free
+	order := w.newOrderState(free)
 	mark := order.markTemp()
 	order.edge()
 	order.stmtList(w, *n)
 	order.popTemp(mark)
 	*n = order.out
+	w.freeOrderState(order)
+}
+
+// newOrderState returns an orderState that takes its temporaries from free.
+// It must be given to freeOrderState when it is no longer used.
+func (w *walkState) newOrderState(free map[string][]*ir.Name) *orderState {
+	var o *orderState
+	if n := len(w.orderStates); n > 0 {
+		o = w.orderStates[n-1]
+		w.orderStates = w.orderStates[:n-1]
+	} else {
+		o = &orderState{walkstate: w}
+	}
+	o.free = free
+	return o
+}
+
+// freeOrderState makes o available to newOrderState.
+// The caller keeps o.out.
+func (w *walkState) freeOrderState(o *orderState) {
+	o.out = nil
+	clear(o.temp)
+	o.temp = o.temp[:0]
+	o.free = nil
+	w.orderStates = append(w.orderStates, o)
 }
 
 // exprInPlace orders the side effects in *np and
@@ -565,15 +588,14 @@ func (w *walkState) orderBlock(n *ir.Nodes, free map[string][]*ir.Name) {
 //
 //	n.Left = o.exprInPlace(n.Left)
 func (o *orderState) exprInPlace(walkstate *walkState, n ir.Node) ir.Node {
-	var order orderState
-	order.walkstate = walkstate
-	order.free = o.free
+	order := walkstate.newOrderState(o.free)
 	n = order.expr(walkstate, n, nil)
 	n = ir.InitExpr(order.out, n)
 
 	// insert new temporaries from order
 	// at head of outer list.
 	o.temp = append(o.temp, order.temp...)
+	walkstate.freeOrderState(order)
 	return n
 }
 
@@ -585,13 +607,13 @@ func (o *orderState) exprInPlace(walkstate *walkState, n ir.Node) ir.Node {
 //
 // free is a map that can be used to obtain temporary variables by type.
 func (w *walkState) orderStmtInPlace(n ir.Node, free map[string][]*ir.Name) ir.Node {
-	var order orderState
-	order.walkstate = w
-	order.free = free
+	order := w.newOrderState(free)
 	mark := order.markTemp()
 	order.stmt(w, n)
 	order.popTemp(mark)
-	return ir.NewBlockStmt(src.NoXPos, order.out)
+	out := order.out
+	w.freeOrderState(order)
+	return ir.NewBlockStmt(src.NoXPos, out)
 }
 
 // init moves n's init list to o.out.

@@ -115,6 +115,9 @@ func FromReflect(rt reflect.Type) *types.Type {
 	return t
 }
 
+// structTypes holds the struct types that reflectToType has converted.
+var structTypes map[reflect.Type]*types.Type
+
 // reflectToType converts from a reflect.Type (which is a compiler
 // host type) to a *types.Type, which is a target type.  The result
 // must be CalcSize'd before using.
@@ -153,13 +156,22 @@ func reflectToType(rt reflect.Type) *types.Type {
 	case reflect.Array:
 		return types.NewArray(reflectToType(rt.Elem()), int64(rt.Len()))
 	case reflect.Struct:
+		// Many of the types embed the same few structs.
+		if t := structTypes[rt]; t != nil {
+			return t
+		}
 		fields := make([]*types.Field, rt.NumField())
 		for i := 0; i < rt.NumField(); i++ {
 			f := rt.Field(i)
 			ft := reflectToType(f.Type)
 			fields[i] = &types.Field{Sym: &types.Sym{Name: f.Name}, Type: ft}
 		}
-		return types.NewStruct(fields)
+		t := types.NewStruct(fields)
+		if structTypes == nil {
+			structTypes = make(map[reflect.Type]*types.Type)
+		}
+		structTypes[rt] = t
+		return t
 	case reflect.Chan:
 		return types.NewChan(reflectToType(rt.Elem()), types.ChanDir(rt.ChanDir()))
 	case reflect.String:

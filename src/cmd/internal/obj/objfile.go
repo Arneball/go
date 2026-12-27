@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	stdhash "hash"
 	"internal/abi"
 	"io"
 	"log"
@@ -237,6 +238,28 @@ type writer struct {
 	tmpHash     goobj.HashType
 	tmpRefFlags goobj.RefFlags
 	tmpRefName  goobj.RefName
+
+	// hashers holds the contentHashers that are not in use.
+	hashers []*contentHasher
+}
+
+// A contentHasher is the state of one call of contentHash.
+// It is reused, as allocating it for every symbol is costly.
+type contentHasher struct {
+	h   stdhash.Hash
+	buf []byte            // scratch space for hashing strings
+	tmp [14]byte          // scratch space for hashing small values
+	sum [hash.Size32]byte // scratch space for hashes
+}
+
+func (c *contentHasher) writeByte(b byte) {
+	c.tmp[0] = b
+	c.h.Write(c.tmp[:1])
+}
+
+func (c *contentHasher) writeString(s string) {
+	c.buf = append(c.buf[:0], s...)
+	c.h.Write(c.buf)
 }
 
 // prepare package index list
@@ -489,8 +512,17 @@ func contentHash64(s *LSym) goobj.Hash64Type {
 // For now, we assume there is no circular dependencies among
 // hashed symbols.
 func (w *writer) contentHash(s *LSym) goobj.HashType {
-	h := hash.New32()
-	var tmp [14]byte
+	// contentHash is recursive, so each call needs its own state.
+	var c *contentHasher
+	if n := len(w.hashers); n > 0 {
+		c = w.hashers[n-1]
+		w.hashers = w.hashers[:n-1]
+		hash.Reset32(c.h)
+	} else {
+		c = &contentHasher{h: hash.New32()}
+	}
+	h := c.h
+	tmp := &c.tmp
 
 	// Include the size of the symbol in the hash.
 	// This preserves the length of symbols, preventing the following two symbols
@@ -510,7 +542,7 @@ func (w *writer) contentHash(s *LSym) goobj.HashType {
 		// Include the name to distinguish, without the temporary
 		// inline hash, so different inlined copies do get a chance
 		// to be combined.
-		io.WriteString(h, TrimInlineHash(s.Name))
+		c.writeString(TrimInlineHash(s.Name))
 	}
 
 	// The compiler trims trailing zeros _sometimes_. We just do
@@ -526,42 +558,43 @@ func (w *writer) contentHash(s *LSym) goobj.HashType {
 		rs := r.Sym
 		if rs == nil {
 			// marker relocation
-			io.WriteString(h, "nil symbol")
+			c.writeString("nil symbol")
 			continue
 		}
 		if rs == s {
-			io.WriteString(h, "self symbol")
+			c.writeString("self symbol")
 			continue
 			// TODO: mutual recursion?
 		}
 		switch rs.PkgIdx {
 		case goobj.PkgIdxHashed64:
-			h.Write([]byte{0})
+			c.writeByte(0)
 			t := contentHash64(rs)
-			h.Write(t[:])
+			h.Write(c.sum[:copy(c.sum[:], t[:])])
 		case goobj.PkgIdxHashed:
-			h.Write([]byte{1})
+			c.writeByte(1)
 			t := w.contentHash(rs)
-			h.Write(t[:])
+			h.Write(c.sum[:copy(c.sum[:], t[:])])
 		case goobj.PkgIdxNone:
-			h.Write([]byte{2})
-			io.WriteString(h, rs.Name) // name is already expanded at this point
+			c.writeByte(2)
+			c.writeString(rs.Name) // name is already expanded at this point
 		case goobj.PkgIdxBuiltin:
-			h.Write([]byte{3})
+			c.writeByte(3)
 			binary.LittleEndian.PutUint32(tmp[:4], uint32(rs.SymIdx))
 			h.Write(tmp[:4])
 		case goobj.PkgIdxSelf:
-			io.WriteString(h, w.pkgpath)
+			c.writeString(w.pkgpath)
 			binary.LittleEndian.PutUint32(tmp[:4], uint32(rs.SymIdx))
 			h.Write(tmp[:4])
 		default:
-			io.WriteString(h, rs.Pkg)
+			c.writeString(rs.Pkg)
 			binary.LittleEndian.PutUint32(tmp[:4], uint32(rs.SymIdx))
 			h.Write(tmp[:4])
 		}
 	}
 	var b goobj.HashType
-	copy(b[:], h.Sum(nil))
+	copy(b[:], h.Sum(c.sum[:0]))
+	w.hashers = append(w.hashers, c)
 	return b
 }
 

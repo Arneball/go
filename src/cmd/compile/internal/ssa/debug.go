@@ -208,11 +208,10 @@ func (state *StateAtPC) reset(live slotSet) {
 	for i := range registers {
 		registers[i] = registers[i][:0]
 	}
-	for it := live.Iterator(); !it.Done(); {
-		k, live := it.Next()
+	live.VisitInOrder(func(k int32, live *liveSlot) {
 		slots[k] = live.VarLoc
 		if live.VarLoc.Registers.Empty() {
-			continue
+			return
 		}
 
 		mask := live.VarLoc.Registers
@@ -221,7 +220,7 @@ func (state *StateAtPC) reset(live slotSet) {
 			mask = mask.RemoveReg(ssaop.Register(reg))
 			registers[reg] = append(registers[reg], SlotID(k))
 		}
-	}
+	})
 	state.slots, state.registers = slots, registers
 }
 
@@ -553,13 +552,12 @@ func (state *DebugState) mergePredecessors(b *Block, blockLocs []*BlockDebug, pr
 		// Fill changedVars with those that differ between the previous
 		// block (in the emit order, not necessarily a flow predecessor)
 		// and the start state for this block.
-		for it := slots.Iterator(); !it.Done(); {
-			k, v := it.Next()
+		slots.VisitInOrder(func(k int32, v *liveSlot) {
 			m := merged.Find(k)
 			if m == nil || v.VarLoc != m.VarLoc {
 				state.changedVars.Add(ID(state.SlotVars[k]))
 			}
-		}
+		})
 	}
 
 	reset := func(ourStartState slotSet) {
@@ -668,8 +666,10 @@ func (state *DebugState) mergePredecessors(b *Block, blockLocs []*BlockDebug, pr
 		newState = blockLocs[b.ID].startState
 	}
 
-	for it := newState.Iterator(); !it.Done(); {
-		k, thisSlot := it.Next()
+	// The loop modifies newState, which makes new nodes instead of
+	// changing the ones being visited, so the visit sees the old state.
+	oldState := newState
+	oldState.VisitInOrder(func(k int32, thisSlot *liveSlot) {
 		x := thisSlot.VarLoc
 		x0 := x // initial value in newState
 
@@ -698,7 +698,7 @@ func (state *DebugState) mergePredecessors(b *Block, blockLocs []*BlockDebug, pr
 				newState.Delete(k)
 			}
 			slotLocs[k] = VarLoc{}
-			continue
+			return
 		}
 		if x != x0 {
 			blockChanged = true
@@ -712,7 +712,7 @@ func (state *DebugState) mergePredecessors(b *Block, blockLocs []*BlockDebug, pr
 			mask = mask.RemoveReg(ssaop.Register(reg))
 			state.currentState.registers[reg] = append(state.currentState.registers[reg], SlotID(k))
 		}
-	}
+	})
 
 	if previousBlock != nil {
 		markChangedVars(blockLocs[previousBlock.ID].endState, newState)
