@@ -247,6 +247,7 @@ type regAllocState struct {
 
 	// cache of use records
 	freeUseRecords *ssa.Use
+	useChunk       int // number of use records last allocated together
 
 	// endRegs[blockid] is the register state at the end of each block.
 	// encoded as a set of endReg records.
@@ -803,11 +804,16 @@ func (s *regAllocState) close() {
 // All calls to addUse must happen with nonincreasing dist.
 func (s *regAllocState) addUse(id ssa.ID, dist int32, pos src.XPos) {
 	r := s.freeUseRecords
-	if r != nil {
-		s.freeUseRecords = r.Next
-	} else {
-		r = &ssa.Use{}
+	if r == nil {
+		// Allocate several records at once, more each time.
+		s.useChunk = min(max(2*s.useChunk, 8), 512)
+		chunk := make([]ssa.Use, s.useChunk)
+		for i := range chunk[:len(chunk)-1] {
+			chunk[i].Next = &chunk[i+1]
+		}
+		r = &chunk[0]
 	}
+	s.freeUseRecords = r.Next
 	r.Dist = dist
 	r.Pos = pos
 	r.Next = s.values[id].Uses
