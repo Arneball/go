@@ -263,7 +263,10 @@ func cse(f *ssa.Func) {
 
 			// Cut the movers into runs of equal key.
 			slices.SortFunc(leaving, func(v, w *ssa.Value) int {
-				return cmpKeys(keyOf(keyA[:0], v), keyOf(keyB[:0], w))
+				// Keep the buffers, so that they are not made anew
+				// for every comparison.
+				keyA, keyB = keyOf(keyA, v), keyOf(keyB, w)
+				return cmpKeys(keyA, keyB)
 			})
 			runs = runs[:0]
 			runs = append(runs, 0)
