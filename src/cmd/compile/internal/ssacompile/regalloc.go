@@ -2775,7 +2775,8 @@ type edgeState struct {
 
 	// for each pre-regalloc value, a list of equivalent cached values
 	cache      map[ssa.ID][]*ssa.Value
-	cachedVals []ssa.ID // (superset of) keys of the above map, for deterministic iteration
+	cachedVals []ssa.ID       // (superset of) keys of the above map, for deterministic iteration
+	cacheFree  [][]*ssa.Value // empty slices to reuse as values of the above map
 
 	// map from location to the value it contains
 	contents map[ssa.Location]contentRecord
@@ -2818,6 +2819,14 @@ func (e *edgeState) setup(idx int, srcReg []endReg, dstReg []startReg, stacklive
 	}
 
 	// Clear state.
+	for _, vid := range e.cachedVals {
+		// cachedVals may list a value more than once.
+		// Deleting it here ensures that its slice is kept only once.
+		if a := e.cache[vid]; cap(a) > 0 {
+			e.cacheFree = append(e.cacheFree, a[:0])
+			delete(e.cache, vid)
+		}
+	}
 	clear(e.cache)
 	e.cachedVals = e.cachedVals[:0]
 	clear(e.contents)
@@ -3109,6 +3118,10 @@ func (e *edgeState) set(loc ssa.Location, vid ssa.ID, c *ssa.Value, final bool, 
 	}
 	if len(a) == 0 {
 		e.cachedVals = append(e.cachedVals, vid)
+	}
+	if n := len(e.cacheFree); cap(a) == 0 && n > 0 {
+		a = e.cacheFree[n-1]
+		e.cacheFree = e.cacheFree[:n-1]
 	}
 	a = append(a, c)
 	e.cache[vid] = a
